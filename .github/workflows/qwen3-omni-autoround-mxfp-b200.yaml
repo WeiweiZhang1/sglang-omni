@@ -1,0 +1,45 @@
+name: Qwen3 Omni AutoRound MXFP B200
+
+on:
+  workflow_dispatch:
+    inputs:
+      bf16_model:
+        description: BF16 model path
+        required: true
+        default: /storage/models/Qwen3-Omni-30B-A3B-Instruct
+      quant_model:
+        description: AutoRound MXFP model path
+        required: true
+        default: /storage/models/Qwen3-Omni-30B-A3B-Instruct-AutoRound-MXFP4Experts-MXFP8Dense
+      bf16_report:
+        description: Existing BF16 benchmark JSON report
+        required: true
+      quant_report:
+        description: Existing quantized benchmark JSON report
+        required: true
+      max_wer_delta:
+        description: Maximum allowed absolute WER regression
+        required: true
+        default: "0.03"
+
+jobs:
+  summarize-b200-benchmark:
+    runs-on: [self-hosted, b200]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Summarize WER delta
+        run: |
+          python -m benchmarks.eval.benchmark_qwen3_omni_autoround_mxfp_b200 \
+            --bf16-model "${{ inputs.bf16_model }}" \
+            --quant-model "${{ inputs.quant_model }}" \
+            --bf16-report "${{ inputs.bf16_report }}" \
+            --quant-report "${{ inputs.quant_report }}" \
+            --max-wer-delta "${{ inputs.max_wer_delta }}" \
+            --output benchmarks/results/qwen3_omni_autoround_mxfp_b200_summary.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen3-omni-autoround-mxfp-b200-summary
+          path: benchmarks/results/qwen3_omni_autoround_mxfp_b200_summary.json
