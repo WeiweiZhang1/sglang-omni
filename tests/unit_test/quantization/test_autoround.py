@@ -8,8 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 from sglang_omni.quantization import (
+    is_autoround_compressed_tensors_mx,
     needs_quant_config_normalization,
     normalize_quant_config,
+    validate_quant_config,
 )
 
 
@@ -39,6 +41,13 @@ class TestNeedsStageLocalNormalization:
 
     def test_false_for_none(self) -> None:
         assert not needs_quant_config_normalization(None)
+
+    def test_true_for_autoround_compressed_tensors_mx(self) -> None:
+        quant_config = _compressed_tensors_mxfp4(
+            targets=[r"thinker\.model\.layers\.\d+\.mlp\.experts"]
+        )
+        assert is_autoround_compressed_tensors_mx(quant_config)
+        assert needs_quant_config_normalization(quant_config)
 
 
 class TestNormalizeStageLocalCheckpointConfig:
@@ -233,6 +242,25 @@ class TestNormalizeStageLocalCheckpointConfig:
 
         assert quant_config == {"quant_method": "auto-round"}
 
+    def test_normalizes_compressed_tensors_targets_and_ignore(self) -> None:
+        quant_config = _compressed_tensors_mxfp4(
+            targets=[
+                r"thinker\.model\.layers\.\d+\.mlp\.experts",
+                "thinker.model.layers.0.mlp.experts",
+            ],
+            ignore=["thinker.visual", r"thinker\.audio_tower"],
+        )
+        model_config = _make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
+
+        normalize_quant_config(model_config)
+
+        group = quant_config["config_groups"]["group_0"]
+        assert group["targets"] == [
+            r"model\.layers\.\d+\.mlp\.experts",
+            "model.layers.0.mlp.experts",
+        ]
+        assert quant_config["ignore"] == ["visual", r"audio_tower"]
+
     def test_non_dict_quantization_config_raises(self) -> None:
         model_config = _make_model_config("Qwen3OmniThinkerForCausalLM", "not-a-dict")
         with pytest.raises(TypeError, match="unsupported type"):
@@ -301,3 +329,153 @@ class TestObjectShapedConfig:
         )
         with pytest.raises(TypeError, match="unsupported type"):
             normalize_quant_config(model_config)
+
+
+class TestValidateAutoRoundCompressedTensorsMx:
+    def test_rejects_mxfp4_dense_target(self) -> None:
+        quant_config = _compressed_tensors_mxfp4(targets=["Linear"])
+        model_config = _make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
+
+        with pytest.raises(ValueError, match="MXFP4.*MoE experts"):
+            validate_quant_config(model_config)
+
+    def test_accepts_mxfp4_moe_target_on_sm90(self, monkeypatch) -> None:
+        import sglang_omni.quantization as quantization
+
+        monkeypatch.setattr(quantization, "_current_cuda_capability", lambda: 90)
+        quant_config = _compressed_tensors_mxfp4(
+            targets=[r"model\.layers\.\d+\.mlp\.experts"]
+        )
+        model_config = _make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
+
+        validate_quant_config(model_config)
+
+    def test_rejects_mxfp8_on_hopper(self, monkeypatch) -> None:
+        import sglang_omni.quantization as quantization
+
+        monkeypatch.setattr(quantization, "_current_cuda_capability", lambda: 90)
+        quant_config = _compressed_tensors_mxfp8(targets=["Linear"])
+        model_config = _make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
+
+        with pytest.raises(ValueError, match="MXFP8.*SM100/SM120"):
+            validate_quant_config(model_config)
+
+    def test_rejects_quantized_talker(self) -> None:
+        quant_config = _compressed_tensors_mxfp8(targets=["Linear"])
+        model_config = _make_model_config("Qwen3OmniTalker", quant_config)
+
+        with pytest.raises(ValueError, match="talker/code2wav"):
+            validate_quant_config(model_config)
+
+    def test_rejects_full_omni_checkpoint_without_speech_stage_ignore(self) -> None:
+        quant_config = _compressed_tensors_mxfp8(targets=["Linear"])
+        model_config = _make_model_config(
+            "Qwen3OmniMoeForConditionalGeneration", quant_config
+        )
+        model_config.hf_config.talker_config = SimpleNamespace()
+        model_config.hf_config.code2wav_config = SimpleNamespace()
+
+        with pytest.raises(ValueError, match="keep talker/code2wav BF16"):
+            validate_quant_config(model_config)
+
+    def test_accepts_full_omni_checkpoint_with_speech_stage_ignore(
+        self, monkeypatch
+    ) -> None:
+        import sglang_omni.quantization as quantization
+
+        monkeypatch.setattr(quantization, "_current_cuda_capability", lambda: 100)
+        quant_config = _compressed_tensors_mxfp8(
+            targets=["Linear"], ignore=["talker", "code2wav"]
+        )
+        model_config = _make_model_config(
+            "Qwen3OmniMoeForConditionalGeneration", quant_config
+        )
+        model_config.hf_config.talker_config = SimpleNamespace()
+        model_config.hf_config.code2wav_config = SimpleNamespace()
+
+        validate_quant_config(model_config)
+
+    def test_accepts_mixed_mxfp4_moe_and_mxfp8_dense_on_sm100(
+        self, monkeypatch
+    ) -> None:
+        import sglang_omni.quantization as quantization
+
+        monkeypatch.setattr(quantization, "_current_cuda_capability", lambda: 100)
+        quant_config = _compressed_tensors_mxfp4(
+            targets=[r"model\.layers\.\d+\.mlp\.experts"]
+        )
+        quant_config["format"] = "mixed-precision"
+        quant_config["config_groups"]["group_1"] = _mxfp8_group(targets=["Linear"])
+        model_config = _make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
+
+        validate_quant_config(model_config)
+
+
+def _compressed_tensors_mxfp4(
+    *, targets: list[str], ignore: list[str] | None = None
+) -> dict:
+    return {
+        "quant_method": "compressed-tensors",
+        "provider": "auto-round",
+        "format": "mxfp4-pack-quantized",
+        "ignore": ignore or [],
+        "config_groups": {"group_0": _mxfp4_group(targets=targets)},
+    }
+
+
+def _compressed_tensors_mxfp8(
+    *, targets: list[str], ignore: list[str] | None = None
+) -> dict:
+    return {
+        "quant_method": "compressed-tensors",
+        "provider": "auto-round",
+        "format": "mxfp8-quantized",
+        "ignore": ignore or [],
+        "config_groups": {"group_0": _mxfp8_group(targets=targets)},
+    }
+
+
+def _mxfp4_group(*, targets: list[str]) -> dict:
+    return {
+        "format": "mxfp4-pack-quantized",
+        "targets": targets,
+        "weights": {
+            "type": "float",
+            "num_bits": 4,
+            "strategy": "group",
+            "group_size": 32,
+            "dynamic": False,
+            "symmetric": True,
+        },
+        "input_activations": {
+            "type": "float",
+            "num_bits": 4,
+            "strategy": "group",
+            "group_size": 32,
+            "dynamic": True,
+            "symmetric": True,
+        },
+    }
+
+
+def _mxfp8_group(*, targets: list[str]) -> dict:
+    return {
+        "format": "mxfp8-quantized",
+        "targets": targets,
+        "weights": {
+            "type": "float",
+            "num_bits": 8,
+            "strategy": "group",
+            "group_size": 32,
+            "dynamic": False,
+            "symmetric": True,
+        },
+        "input_activations": {
+            "type": "float",
+            "num_bits": 8,
+            "strategy": "group",
+            "group_size": 32,
+            "dynamic": True,
+            "symmetric": True,
+        },
+    }

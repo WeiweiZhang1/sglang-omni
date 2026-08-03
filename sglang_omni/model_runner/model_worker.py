@@ -8,9 +8,11 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from sglang_omni.quantization import (
+    is_autoround_compressed_tensors_mx,
     needs_quant_config_normalization,
     normalize_quant_config,
     resolve_quant_config,
+    validate_quant_config,
 )
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
@@ -605,6 +607,16 @@ def _apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
 
     if needs_quant_config_normalization(quant_dict):
         normalize_quant_config(model_config)
+    validate_quant_config(model_config)
+
+    if is_autoround_compressed_tensors_mx(
+        resolve_quant_config(model_config.hf_config)
+    ):
+        logger.warning(
+            "AutoRound MXFP Qwen3-Omni support is hardware-specific. "
+            "Non-Blackwell targets may run a lower-throughput MXFP4 MoE path "
+            "or reject MXFP8 at load time."
+        )
 
 
 def _initialize_model_worker_backend_globals(

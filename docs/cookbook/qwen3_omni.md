@@ -37,15 +37,41 @@ Colocated topology requires `--config examples/configs/qwen3_omni_colocated_h20.
 | Thinker-only | — | — | BF16 | ✅ |
 | Thinker-only | — | — | FP8 | ✅ |
 | Thinker-only | — | — | AutoRound INT4 | ✅ |
+| Thinker-only | — | — | AutoRound MXFP8 | ✅ B200/Blackwell only |
+| Thinker-only | — | — | AutoRound MXFP4 experts | ✅ SM90+ MoE experts only |
 | Thinker-Talker | Disaggregated | TP=1 | BF16 | ✅ |
 | Thinker-Talker | Disaggregated | TP=1 | FP8 | ✅ |
 | Thinker-Talker | Disaggregated | TP=1 | AutoRound INT4 thinker + BF16 talker/code2wav | ✅ |
+| Thinker-Talker | Disaggregated | TP=1 | AutoRound MXFP thinker + BF16 talker/code2wav | ✅ with constraints below |
 | Thinker-Talker | Disaggregated | TP=2 | BF16 | ✅ |
 | Thinker-Talker | Disaggregated | TP=2 | FP8 | ✅ |
 | Thinker-Talker | Disaggregated | TP=2 | AutoRound INT4 thinker + BF16 talker/code2wav | ✅ |
+| Thinker-Talker | Disaggregated | TP=2 | AutoRound MXFP thinker + BF16 talker/code2wav | ✅ with constraints below |
 | Thinker-Talker | Colocated | TP=1 | BF16 | ✅ |
 | Thinker-Talker | Colocated | TP=1 | FP8 | ✅ |
 | Thinker-Talker | Colocated | TP=1 | AutoRound INT4 thinker + BF16 talker/code2wav | ✅ |
+| Thinker-Talker | Colocated | TP=1 | AutoRound MXFP thinker + BF16 talker/code2wav | ✅ with constraints below |
+
+### AutoRound MXFP Support
+
+AutoRound MXFP checkpoints must use `quant_method: compressed-tensors` and
+`provider: auto-round`.
+
+Supported recipes:
+
+- `MXFP4` is supported for thinker MoE experts only. Dense linear, attention,
+  talker, and code2wav quantization are rejected at load time.
+- `MXFP8` is W8A8 and requires Blackwell CUDA GPUs (SM100/SM120), such as B200.
+  Hopper is rejected before model load.
+- Mixed checkpoints are supported when MXFP4 targets thinker experts and MXFP8
+  targets dense thinker linears.
+
+Runtime note: AutoRound MXFP4 carries W4A4 metadata, but CUDA execution is
+backend-dependent. SM90 runs a W4A16-style MoE path, and SM100 defaults to a
+W4A8-style MoE path. There is no true CUDA A4 activation path today.
+
+Quantized talker or code2wav checkpoints are intentionally unsupported; keep
+those stages BF16 to preserve speech quality.
 
 ## Input / Output Modalities
 

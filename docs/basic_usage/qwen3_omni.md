@@ -10,6 +10,44 @@ Install `sglang-omni` by following [Installation](../get_started/installation.md
 
 Text-only mode runs the thinker pipeline on a single GPU. It accepts multi-modal input (text, image, audio) and produces text output only.
 
+### AutoRound MXFP Checkpoints
+
+Quantize Qwen3-Omni with AutoRound model-free MXFP recipes, then point
+SGLang-Omni at the exported directory:
+
+```bash
+python - <<'PY'
+from auto_round import AutoRound
+from auto_round.recipes import qwen3_omni_mixed_mxfp_recipe
+
+recipe = qwen3_omni_mixed_mxfp_recipe()
+AutoRound(
+    model="/storage/models/Qwen3-Omni-30B-A3B-Instruct",
+    scheme=recipe.scheme,
+    layer_config=recipe.layer_config,
+    ignore_layers=recipe.ignore_layers,
+    model_free=recipe.model_free,
+).quantize_and_save(
+    "/storage/models/Qwen3-Omni-30B-A3B-Instruct-AutoRound-MXFP4Experts-MXFP8Dense",
+    format=recipe.format,
+)
+PY
+```
+
+Launch the quantized thinker:
+
+```bash
+sgl-omni serve \
+  --model-path /storage/models/Qwen3-Omni-30B-A3B-Instruct-AutoRound-MXFP4Experts-MXFP8Dense \
+  --text-only \
+  --port 8008
+```
+
+For speech mode, use the same quantized model path for the thinker and keep
+talker/code2wav BF16. SGLang-Omni rejects checkpoints that quantize talker or
+code2wav. MXFP8 dense layers require B200/Blackwell-class GPUs; MXFP4 is limited
+to thinker MoE experts.
+
 ### Launch the Server
 
 ```bash

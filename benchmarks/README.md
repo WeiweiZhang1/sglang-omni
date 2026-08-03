@@ -187,6 +187,7 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 | `eval/benchmark_omni_videomme.py` | Video-MME (video understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_videoamme.py` | Video-AMME (video + audio question understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_asr_seedtts.py` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `eval/benchmark_qwen3_omni_autoround_mxfp_b200.py` | B200 BF16-vs-AutoRound-MXFP WER summary gate | Qwen3-Omni | offline report comparison |
 
 See [tts_serving/README.md](tts_serving/README.md) for the TTS serving
 benchmark design, harness contract, scenario matrix, and Docker usage.
@@ -205,6 +206,20 @@ and MOSS-TTS. MOSS-TTS additionally supports duration control through
 
 `benchmark_omni_seedtts.py` documents local vs CI GPU usage in its module
 docstring (sequential phases on CI to reduce OOM risk).
+
+For B200 AutoRound MXFP validation, run the normal Qwen3-Omni SeedTTS benchmark
+once against the BF16 checkpoint and once against the AutoRound MXFP checkpoint,
+then compare the two JSON reports:
+
+```bash
+python -m benchmarks.eval.benchmark_qwen3_omni_autoround_mxfp_b200 \
+  --bf16-model /storage/models/Qwen3-Omni-30B-A3B-Instruct \
+  --quant-model /storage/models/Qwen3-Omni-30B-A3B-Instruct-AutoRound-MXFP4Experts-MXFP8Dense \
+  --bf16-report benchmarks/results/qwen3_omni_bf16/report.json \
+  --quant-report benchmarks/results/qwen3_omni_mxfp/report.json \
+  --max-wer-delta 0.03 \
+  --output benchmarks/results/qwen3_omni_autoround_mxfp_b200_summary.json
+```
 
 `benchmark_asr_seedtts.py` is a standalone ASR fan-out sweep (issue #646): it
 transcribes the SeedTTS *reference* clips directly against a running Qwen3-ASR
