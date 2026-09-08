@@ -34,3 +34,9 @@ def test_talker_alt_streams_are_gated_on_the_resolved_platform() -> None:
 
     assert "torch.get_device_module().Stream()" not in source
     assert source.count("torch.cuda.Stream() if current_platform.is_cuda()") == 2
+
+
+def test_qwen_moe_declares_contiguous_gate_up_layout() -> None:
+    source = inspect.getsource(thinker_model.Qwen3OmniMoeThinkerTextSparseMoeBlock)
+
+    assert "gate_up_interleaved=False" in source

@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING
 from sglang.srt.platforms.cuda import CudaDeviceMixin
 
 from sglang_omni.platforms.interface import OmniPlatform
-from sglang_omni.quantization import resolve_quant_config
+from sglang_omni.quantization import (
+    resolve_quant_config,
+    resolve_stage_local_mxfp_profile,
+)
 from sglang_omni.utils.misc import model_config_has_moe, normalize_quantization
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
@@ -45,6 +48,13 @@ def _is_fp8_cutlass_moe_supported() -> bool:
         cutlass_fp8_supported()
         and (is_sm90_supported() or is_sm100_supported() or is_sm120_supported())
     )
+
+
+def _is_stage_local_mxfp_supported() -> bool:
+    """Stage-local MXFP8 dense kernels currently require SM100."""
+    from sglang.srt.utils import is_sm100_supported
+
+    return bool(is_sm100_supported())
 
 
 class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
@@ -110,6 +120,9 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
             and normalize_quantization(quant_dict.get("quant_method")) == "fp8"
             and quant_dict.get("weight_block_size") is not None
         )
+        stage_local_mxfp = resolve_stage_local_mxfp_profile(
+            model_config, model_arch_override
+        )
 
         if (
             model_arch_override == "Qwen3OmniTalker"
@@ -165,7 +178,29 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
                 "'auto' so Omni selects a native-FP8-compatible MoE runner."
             )
 
-        fp8_gemm_backend = normalize_quantization(server_args.fp8_gemm_runner_backend)
+        if stage_local_mxfp is not None and has_moe:
+            required_backend = stage_local_mxfp.preferred_cuda_moe_backend
+            if not _is_stage_local_mxfp_supported():
+                raise ValueError(
+                    "Stage-local AutoRound MXFP8 requires SM100 CUDA kernels."
+                )
+            if moe_runner_backend == "auto":
+                override_server_args(
+                    server_args,
+                    "sglang-omni-stage-local-mxfp-policy",
+                    moe_runner_backend=required_backend,
+                )
+                moe_runner_backend = server_args.moe_runner_backend
+            elif moe_runner_backend != required_backend:
+                raise ValueError(
+                    "Stage-local AutoRound MXFP requires "
+                    f"moe_runner_backend={required_backend!r}, got "
+                    f"{moe_runner_backend!r}."
+                )
+
+        fp8_gemm_backend = normalize_quantization(
+            server_args.fp8_gemm_runner_backend
+        )
         if (
             model_arch_override == "Qwen3OmniTalker"
             and effective_quantization == "fp8"
@@ -179,7 +214,9 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
                 "sglang-omni-qwen3-backend-policy",
                 fp8_gemm_runner_backend="triton",
             )
-            fp8_gemm_backend = server_args.fp8_gemm_runner_backend
+            fp8_gemm_backend = normalize_quantization(
+                server_args.fp8_gemm_runner_backend
+            )
 
         server_quantization = server_args.quantization
         logger.info(

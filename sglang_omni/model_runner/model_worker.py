@@ -11,9 +11,12 @@ from typing import TYPE_CHECKING, Any
 
 from sglang_omni.platforms import current_platform
 from sglang_omni.quantization import (
+    disable_quantization_for_full_precision_stage,
     needs_quant_config_normalization,
     normalize_quant_config,
+    requires_fp8_gemm_initialization,
     resolve_quant_config,
+    validate_stage_local_mxfp_config,
 )
 from sglang_omni.utils.misc import model_config_has_moe
 from sglang_omni.vendor.sglang.server_args import override_server_args
@@ -125,6 +128,9 @@ class ModelWorker:
     @staticmethod
     def _apply_arch_override(model_config: ModelConfig, arch: str) -> None:
         """Override model config for a sub-model architecture."""
+        # ModelConfig detects root quantization before the stage override.
+        # Clear inherited metadata for stages declared full precision.
+        disable_quantization_for_full_precision_stage(model_config, arch)
         model_config.hf_config.architectures = [arch]
         if arch == "WhisperForConditionalGeneration":
             cfg = model_config.hf_config
@@ -530,6 +536,7 @@ def _apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
     against runtime module names, currently AutoRound.
     """
     quant_dict = resolve_quant_config(model_config.hf_config)
+    validate_stage_local_mxfp_config(model_config)
     if quant_dict is None:
         return
 
@@ -549,7 +556,9 @@ def _initialize_model_worker_backend_globals(
 
         initialize_moe_config(server_args)
 
-    if effective_quantization == "fp8":
+    if requires_fp8_gemm_initialization(
+        effective_quantization, model_config.hf_config
+    ):
         from sglang.srt.layers.quantization.fp8_utils import initialize_fp8_gemm_config
 
         initialize_fp8_gemm_config(server_args)

@@ -483,6 +483,79 @@ def test_bf16_talker_moe_downgrade_keys_on_device_not_fp8(
     assert server_args.moe_runner_backend == expected_moe_backend
 
 
+def test_autoround_mxfp8_selects_flashinfer_trtllm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cuda, "_is_stage_local_mxfp_supported", lambda: True)
+    server_args = _server_args(moe_runner_backend="auto")
+    model_config = _model_config(quantization="auto-round", has_moe=True)
+    model_config.hf_config.quantization_config = {
+        "quant_method": "auto-round",
+        "bits": 8,
+        "data_type": "mx_fp",
+        "group_size": 32,
+    }
+
+    effective = cuda_platform.apply_model_worker_backend_policy(
+        server_args, model_config, "Qwen3OmniThinkerForCausalLM"
+    )
+
+    assert effective == "auto-round"
+    assert server_args.moe_runner_backend == "flashinfer_trtllm"
+
+
+def test_autoround_mixed_mxfp_selects_flashinfer_mxfp4(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cuda, "_is_stage_local_mxfp_supported", lambda: True)
+    server_args = _server_args(moe_runner_backend="auto")
+    model_config = _model_config(quantization="auto-round", has_moe=True)
+    model_config.hf_config.quantization_config = {
+        "quant_method": "auto-round",
+        "bits": 8,
+        "data_type": "mx_fp",
+        "group_size": 32,
+        "extra_config": {
+            "model.layers.*.mlp.experts.*.(gate_proj|up_proj|down_proj)": {
+                "bits": 4,
+                "data_type": "mx_fp",
+            }
+        },
+    }
+
+    effective = cuda_platform.apply_model_worker_backend_policy(
+        server_args, model_config, "Qwen3OmniThinkerForCausalLM"
+    )
+
+    assert effective == "auto-round"
+    assert server_args.moe_runner_backend == "flashinfer_mxfp4"
+
+
+def test_autoround_mixed_mxfp_rejects_unsupported_cuda_architecture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cuda, "_is_stage_local_mxfp_supported", lambda: False)
+    server_args = _server_args(moe_runner_backend="auto")
+    model_config = _model_config(quantization="auto-round", has_moe=True)
+    model_config.hf_config.quantization_config = {
+        "quant_method": "auto-round",
+        "bits": 8,
+        "data_type": "mx_fp",
+        "group_size": 32,
+        "extra_config": {
+            "model.layers.*.mlp.experts.*.(gate_proj|up_proj|down_proj)": {
+                "bits": 4,
+                "data_type": "mx_fp",
+            }
+        },
+    }
+
+    with pytest.raises(ValueError, match="requires SM100 CUDA kernels"):
+        cuda_platform.apply_model_worker_backend_policy(
+            server_args, model_config, "Qwen3OmniThinkerForCausalLM"
+        )
+
+
 @pytest.mark.parametrize("backend", ["flashinfer_cutlass", "cutlass"])
 def test_explicit_cutlass_moe_runner_is_rejected_on_xpu(backend: str) -> None:
     """An operator asking for a CUDA-only runner is told, not silently remapped."""
@@ -582,6 +655,26 @@ def test_backend_global_initialization_for_bf16_moe_omits_fp8(monkeypatch) -> No
     )
 
     assert calls == ["moe"]
+
+
+def test_backend_global_initialization_for_autoround_mxfp8(monkeypatch) -> None:
+    calls: list[str] = []
+
+    _install_fake_backend_modules(monkeypatch, calls)
+    model_config = _model_config(quantization="auto-round")
+    model_config.hf_config.quantization_config = {
+        "quant_method": "auto-round",
+        "bits": 8,
+        "data_type": "mx_fp",
+    }
+
+    model_worker._initialize_model_worker_backend_globals(
+        _server_args(),
+        model_config,
+        "auto-round",
+    )
+
+    assert calls == ["moe", "fp8"]
 
 
 @dataclass(frozen=True)
